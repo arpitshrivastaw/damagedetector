@@ -50,38 +50,94 @@ def get_mime_type(filename):
 
 def get_detection_prompt():
     """Return the damage detection prompt."""
-    return """
-You are an inspection assistant.
+    return """You are an expert inspection assistant with advanced spatial reasoning capabilities.
 
-Image 1 is a reference image of a wall with NO damage.
-Image 2 is a recent image of the SAME wall.
+Image 1 is a reference image (may have existing damage).
+Image 2 is a test image taken later (possibly from a different angle).
 
-Task:
-- Compare Image 2 against Image 1
-- Identify ONLY NEW damage that appears in Image 2
-- Ignore lighting changes, shadows, or camera angle differences
+CRITICAL INSTRUCTIONS:
+1. Identify if both images show the SAME room/location (even from different angles)
+2. Analyze EVERYTHING visible in BOTH images:
+   - Walls, ceiling, floor
+   - ALL furniture (cabinets, wardrobes, tables, chairs, shelves, etc.)
+   - ALL objects and items
+3. Compare damage severity between Image 1 and Image 2
+4. Calculate how much damage has increased or changed
+5. Ignore lighting changes, shadows, or camera angle differences
 
-Damage types to detect:
-- cracks
-- holes
-- peeling paint
-- dampness stains
+DAMAGE DETECTION PRIORITIES (examine ALL of these):
 
-Return STRICT JSON only in this format:
+HIGHEST PRIORITY - FURNITURE & OBJECTS:
+- Broken furniture parts (doors, panels, shelves)
+- Missing cabinet doors or components
+- Damaged wardrobes, cupboards, cabinets
+- Scratches, dents, chips on furniture surfaces
+- Torn or damaged upholstery
+- Broken drawers or handles
+- Cracked wood or damaged surfaces
+- Water damage or stains on furniture
+- Structural damage to any furniture
+
+WALLS & STRUCTURE:
+- Cracks, holes, peeling paint
+- Dampness stains, water damage
+- Structural damage to walls
+
+FOR EACH DAMAGE:
+- Specify the exact object (e.g., "wooden cabinet", "wardrobe door", "wall", "table")
+- Describe the specific damage clearly
+- Mark as "furniture" or "wall" in the object field
+
+CRITICAL: Return ONLY valid JSON with no additional text. Format:
 
 {
-  "damage_detected": boolean,
+  "same_location": true,
+  "location_confidence": 0.95,
+  "damage_detected": true,
+  "reference_damage": {
+    "has_damage": false,
+    "description": "Furniture and walls appear intact",
+    "severity_score": 0
+  },
+  "test_damage": {
+    "has_damage": true,
+    "description": "Wardrobe door broken, wall paint damaged",
+    "severity_score": 7
+  },
+  "damage_increase": {
+    "increased": true,
+    "percentage_increase": 70,
+    "severity_change": "Significant damage appeared",
+    "description": "Major furniture damage: wardrobe door is broken/missing in test image"
+  },
   "damages": [
     {
-      "type": string,
-      "location": string,
-      "severity": "low | medium | high",
-      "confidence": number (0.0 - 1.0)
+      "type": "broken door",
+      "location": "wooden wardrobe right side",
+      "severity": "high",
+      "confidence": 0.95,
+      "status": "new",
+      "object": "furniture"
+    },
+    {
+      "type": "scratch",
+      "location": "table surface",
+      "severity": "low",
+      "confidence": 0.90,
+      "status": "new",
+      "object": "furniture"
+    },
+    {
+      "type": "peeling paint",
+      "location": "right wall near wardrobe",
+      "severity": "medium",
+      "confidence": 0.85,
+      "status": "new",
+      "object": "wall"
     }
   ],
-  "summary": string
-}
-"""
+  "summary": "Significant damage detected. The wooden wardrobe/cabinet on the right side has a broken or missing door panel in the test image. Wall paint also shows new damage near the wardrobe area."
+}"""
 
 def analyze_damage(reference_bytes, reference_filename, test_bytes, test_filename):
     """Analyze images for damage."""
@@ -112,13 +168,16 @@ def analyze_damage(reference_bytes, reference_filename, test_bytes, test_filenam
                     }
                 ],
                 generation_config={
-                    "temperature": 0.1,
-                    "max_output_tokens": 2048
+                    "temperature": 0.2,
+                    "max_output_tokens": 4096
                 }
             )
         
         # Get response text
         response_text = response.text.strip()
+        
+        # Show raw response for debugging
+        st.info("✅ Received AI response. Processing...")
         
         # Extract JSON if wrapped in code blocks
         if "```json" in response_text:
@@ -126,13 +185,31 @@ def analyze_damage(reference_bytes, reference_filename, test_bytes, test_filenam
         elif "```" in response_text:
             response_text = response_text.split("```")[1].split("```")[0].strip()
         
-        # Parse JSON
-        result = json.loads(response_text)
+        # Try to find JSON object boundaries
+        import re
+        json_match = re.search(r'\{.*\}', response_text, re.DOTALL)
+        if json_match:
+            response_text = json_match.group(0)
+        
+        # Try to parse JSON
+        try:
+            result = json.loads(response_text)
+        except json.JSONDecodeError as e:
+            # Show debug info
+            st.error("🐛 **JSON Parse Error**")
+            st.code(response.text[:1500])  # Show first 1500 chars automatically
+            st.caption(f"Parse error: {str(e)}")
+            with st.expander("View full raw response"):
+                st.code(response.text)
+            return None, f"Failed to parse AI response. The AI returned invalid JSON format."
+        
         return result, None
         
-    except json.JSONDecodeError as e:
-        return None, f"Failed to parse AI response: {str(e)}"
     except Exception as e:
+        # Show raw response for debugging if available
+        if 'response' in locals():
+            with st.expander("🐛 Debug: Raw AI Response"):
+                st.code(response.text[:2000])
         return None, f"Error analyzing images: {str(e)}"
 
 # Custom CSS
@@ -191,7 +268,7 @@ st.markdown("""
 st.markdown("""
 <div class="main-header">
     <h1>🔍 Damage Detection System</h1>
-    <p>Compare images to detect structural damage using AI</p>
+    <p>Compare images to detect structural and furniture damage using AI</p>
 </div>
 """, unsafe_allow_html=True)
 
@@ -200,7 +277,7 @@ col1, col2 = st.columns(2)
 
 with col1:
     st.subheader("📷 Reference Image")
-    st.caption("Upload an image without damage")
+    st.caption("Upload the first/earlier image (may have existing damage)")
     reference_image = st.file_uploader(
         "Choose reference image",
         type=['jpg', 'jpeg', 'png', 'webp', 'gif'],
@@ -212,7 +289,7 @@ with col1:
 
 with col2:
     st.subheader("📷 Test Image")
-    st.caption("Upload an image to check for damage")
+    st.caption("Upload the later image to compare (can be from different angle)")
     test_image = st.file_uploader(
         "Choose test image",
         type=['jpg', 'jpeg', 'png', 'webp', 'gif'],
@@ -253,6 +330,65 @@ if analyze_button and reference_image and test_image:
         st.markdown("---")
         st.header("📊 Analysis Results")
         
+        # Location verification
+        if not result.get('same_location', True):
+            st.warning(f"⚠️ **Warning:** Images may not be from the same location (Confidence: {result.get('location_confidence', 0)*100:.1f}%)")
+        else:
+            st.success(f"✅ **Same location confirmed** (Confidence: {result.get('location_confidence', 1)*100:.1f}%)")
+        
+        st.markdown("---")
+        
+        # Damage Comparison Section
+        st.subheader("📈 Damage Comparison")
+        
+        col_ref, col_test, col_change = st.columns(3)
+        
+        with col_ref:
+            st.markdown("**Reference Image**")
+            ref_damage = result.get('reference_damage', {})
+            if ref_damage.get('has_damage', False):
+                st.metric(
+                    "Severity Score",
+                    f"{ref_damage.get('severity_score', 0)}/10",
+                    delta=None
+                )
+                st.caption(ref_damage.get('description', 'Minor damage present'))
+            else:
+                st.metric("Severity Score", "0/10")
+                st.caption("No damage detected")
+        
+        with col_test:
+            st.markdown("**Test Image**")
+            test_damage = result.get('test_damage', {})
+            if test_damage.get('has_damage', False):
+                st.metric(
+                    "Severity Score",
+                    f"{test_damage.get('severity_score', 0)}/10",
+                    delta=None
+                )
+                st.caption(test_damage.get('description', 'Damage detected'))
+            else:
+                st.metric("Severity Score", "0/10")
+                st.caption("No damage detected")
+        
+        with col_change:
+            st.markdown("**Damage Change**")
+            damage_increase = result.get('damage_increase', {})
+            if damage_increase.get('increased', False):
+                increase_pct = damage_increase.get('percentage_increase', 0)
+                st.metric(
+                    "Increase",
+                    f"+{increase_pct:.1f}%",
+                    delta=f"{damage_increase.get('severity_change', 'Worsened')}",
+                    delta_color="inverse"
+                )
+                st.caption(damage_increase.get('description', 'Damage has increased'))
+            else:
+                st.metric("Change", "No increase")
+                st.caption(damage_increase.get('description', 'Damage stable or improved'))
+        
+        st.markdown("---")
+        
         # Status badge
         if result['damage_detected']:
             st.markdown("""
@@ -273,18 +409,36 @@ if analyze_button and reference_image and test_image:
         
         # Damage details
         if result['damage_detected'] and result.get('damages'):
-            st.subheader(f"🔍 Detected Damages ({len(result['damages'])})")
+            st.subheader(f"🔍 Detailed Damage Analysis ({len(result['damages'])})")
             
             for i, damage in enumerate(result['damages'], 1):
-                with st.expander(f"Damage #{i}: {damage.get('type', 'Unknown').title()}", expanded=True):
+                status = damage.get('status', 'unknown')
+                status_emoji = {
+                    'new': '🆕',
+                    'worsened': '⚠️',
+                    'unchanged': '➡️',
+                    'improved': '✅'
+                }.get(status, '❓')
+                
+                damage_type = damage.get('type', 'Unknown').title()
+                damage_object = damage.get('object', 'wall')
+                object_emoji = '🪑' if damage_object == 'furniture' else '🧱'
+                
+                with st.expander(f"{status_emoji} {object_emoji} Damage #{i}: {damage_type} on {damage_object.title()} [{status.upper()}]", expanded=True):
                     col_a, col_b = st.columns(2)
                     
                     with col_a:
                         st.markdown("**Type:**")
                         st.write(damage.get('type', 'Unknown'))
                         
+                        st.markdown("**Object:**")
+                        st.write(damage.get('object', 'wall').title())
+                        
                         st.markdown("**Location:**")
                         st.write(damage.get('location', 'Unknown'))
+                        
+                        st.markdown("**Status:**")
+                        st.write(f"{status_emoji} {status.upper()}")
                     
                     with col_b:
                         st.markdown("**Severity:**")
